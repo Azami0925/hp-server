@@ -49,14 +49,18 @@ SUBNET = "192.168.1.0/24"
 # /etc/monitor-red.env (permisos 600) y el servicio lo carga con
 # EnvironmentFile. Sin token configurado, el panel no pide nada.
 TOKEN = os.environ.get("MONITOR_TOKEN", "")
-# Telegram para las alertas de temperatura (mismo bot que las cámaras).
+# Matrix para las alertas de temperatura (sala "trabajo en equipo").
 # Se leen del entorno, en el mismo /etc/monitor-red.env. Sin configurar,
 # la alerta solo queda en el log del servicio, no se envía nada.
-TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+# El token es el de la cuenta de Muse (@muse:hp-server) y el room id es
+# el de la sala. Synapse escucha solo en la IP de Tailscale, no en
+# localhost, por eso el homeserver es 100.100.101.1:8008.
+MATRIX_HOMESERVER = os.environ.get("MATRIX_HOMESERVER", "http://100.100.101.1:8008")
+MATRIX_ACCESS_TOKEN = os.environ.get("MATRIX_ACCESS_TOKEN", "")
+MATRIX_ROOM_ID = os.environ.get("MATRIX_ROOM_ID", "")
 # Umbrales de temperatura del CPU (A9-9410: TjMax 90 °C, según AMD).
-TEMP_AVISO_C = 80.0       # aviso por Telegram: temperatura alta
-TEMP_CRITICO_C = 85.0     # crítico por Telegram: temperatura crítica
+TEMP_AVISO_C = 80.0       # aviso por Matrix: temperatura alta
+TEMP_CRITICO_C = 85.0     # crítico por Matrix: temperatura crítica
 TEMP_RECUPERADO_C = 75.0  # por debajo de aquí se considera recuperado
 # -------------------------------------------------------------------
 
@@ -719,25 +723,29 @@ def medir_temperatura():
     return round(max(cands), 1)
 
 
-def enviar_alerta_telegram(texto):
-    """Manda un mensaje por Telegram (alertas de temperatura).
-    Devuelve True si llegó. Sin token o chat id configurados, no hace
+def enviar_alerta_matrix(texto):
+    """Manda un mensaje a la sala de Matrix (alertas de temperatura).
+    Devuelve True si llegó. Sin token o room id configurados, no hace
     nada (devuelve False) y deja constancia en el log. Nunca registra
-    el token: solo el tipo de error, porque el texto del error puede
-    incluir la URL con el token del bot."""
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print("Alerta Telegram: sin configurar (falta TELEGRAM_BOT_TOKEN o "
-              "TELEGRAM_CHAT_ID en /etc/monitor-red.env).")
+    el token: solo el tipo de error, porque el error puede incluir la
+    cabecera de autorización."""
+    if not MATRIX_ACCESS_TOKEN or not MATRIX_ROOM_ID:
+        print("Alerta Matrix: sin configurar (falta MATRIX_ACCESS_TOKEN o "
+              "MATRIX_ROOM_ID en /etc/monitor-red.env).")
         return False
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-    datos = urllib.parse.urlencode(
-        {"chat_id": TELEGRAM_CHAT_ID, "text": texto}).encode("utf-8")
-    peticion = urllib.request.Request(url, data=datos, method="POST")
+    txn = f"monitor-temp-{int(time.time() * 1000)}"
+    url = (f"{MATRIX_HOMESERVER.rstrip('/')}/_matrix/client/v3/rooms/"
+           f"{urllib.parse.quote(MATRIX_ROOM_ID, safe='')}/send/m.room.message/{txn}")
+    datos = json.dumps({"msgtype": "m.text", "body": texto}).encode("utf-8")
+    peticion = urllib.request.Request(
+        url, data=datos, method="PUT",
+        headers={"Authorization": f"Bearer {MATRIX_ACCESS_TOKEN}",
+                 "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(peticion, timeout=15) as resp:
             return resp.status == 200
     except Exception as e:
-        print(f"Alerta Telegram: no se pudo enviar ({type(e).__name__})")
+        print(f"Alerta Matrix: no se pudo enviar ({type(e).__name__})")
         return False
 
 
@@ -746,7 +754,7 @@ nivel_alerta_temp = 0
 
 
 def revisar_alerta_temperatura(temp):
-    """Revisa la temperatura contra los umbrales y manda alertas por Telegram.
+    """Revisa la temperatura contra los umbrales y manda alertas por Matrix.
     Solo avisa cuando el nivel CAMBIA (para no spamear): al subir a aviso
     (80 °C) o a crítico (85 °C), y un mensaje de recuperado al bajar de
     75 °C. La bajada tiene histéresis: de crítico solo se baja a aviso
@@ -779,7 +787,7 @@ def revisar_alerta_temperatura(temp):
         state["alerta_temp"] = "critico"
         state["ultima_alerta_temp"] = ahora
         print(f"[{ahora}] ALERTA temperatura CRÍTICA: {temp} °C")
-        enviar_alerta_telegram(
+        enviar_alerta_matrix(
             f"🔴 Temperatura CRÍTICA del servidor: {temp} °C\n"
             f"El procesador (A9-9410, máximo 90 °C) está a {temp} °C. "
             f"Revisa la ventilación y reduce la carga.")
@@ -787,7 +795,7 @@ def revisar_alerta_temperatura(temp):
         state["alerta_temp"] = "aviso"
         state["ultima_alerta_temp"] = ahora
         print(f"[{ahora}] ALERTA temperatura alta: {temp} °C")
-        enviar_alerta_telegram(
+        enviar_alerta_matrix(
             f"⚠️ Temperatura alta del servidor: {temp} °C\n"
             f"El procesador va caliente (aviso a 80 °C, crítico a 85 °C, "
             f"máximo 90 °C). Vigila la ventilación.")
@@ -795,7 +803,7 @@ def revisar_alerta_temperatura(temp):
         state["alerta_temp"] = "normal"
         state["ultima_alerta_temp"] = ahora
         print(f"[{ahora}] Temperatura recuperada: {temp} °C")
-        enviar_alerta_telegram(
+        enviar_alerta_matrix(
             f"✅ Temperatura del servidor recuperada: {temp} °C\n"
             f"Ya bajó de 75 °C.")
 
