@@ -49,6 +49,15 @@ SUBNET = "192.168.1.0/24"
 # /etc/monitor-red.env (permisos 600) y el servicio lo carga con
 # EnvironmentFile. Sin token configurado, el panel no pide nada.
 TOKEN = os.environ.get("MONITOR_TOKEN", "")
+# Telegram para las alertas de temperatura (mismo bot que las cámaras).
+# Se leen del entorno, en el mismo /etc/monitor-red.env. Sin configurar,
+# la alerta solo queda en el log del servicio, no se envía nada.
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+# Umbrales de temperatura del CPU (A9-9410: TjMax 90 °C, según AMD).
+TEMP_AVISO_C = 80.0       # aviso por Telegram: temperatura alta
+TEMP_CRITICO_C = 85.0     # crítico por Telegram: temperatura crítica
+TEMP_RECUPERADO_C = 75.0  # por debajo de aquí se considera recuperado
 # -------------------------------------------------------------------
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -86,6 +95,8 @@ state = {
     "ultima_latencia": None,
     "cpu_pct": None,
     "cpu_temp_c": None,
+    "alerta_temp": "normal",
+    "ultima_alerta_temp": None,
     "ram_pct": None,
     "ram_usada_gb": None,
     "ram_total_gb": None,
@@ -301,17 +312,33 @@ def descubrir_mdns(timeout=2.5):
         def remove_service(self, *a):
             pass
 
+    zc = None
+    browsers = []
     try:
         zc = Zeroconf()
         tipos = ["_http._tcp.local.", "_googlecast._tcp.local.",
                  "_spotify-connect._tcp.local.", "_airplay._tcp.local.",
                  "_hap._tcp.local."]
         for t in tipos:
-            ServiceBrowser(zc, t, Oyente())
+            browsers.append(ServiceBrowser(zc, t, Oyente()))
         time.sleep(timeout)
-        zc.close()
     except Exception as e:
         print(f"  mDNS falló: {e}")
+    finally:
+        # Cada ServiceBrowser abre hilos y sockets propios: hay que
+        # cancelarlos uno por uno. zc.close() solo no los libera, y cada
+        # escaneo dejaba una instancia Zeroconf viva (fuga de FDs: el
+        # monitor llegó a 1.024 FDs y Flask dejó de aceptar conexiones).
+        for b in browsers:
+            try:
+                b.cancel()
+            except Exception:
+                pass
+        if zc is not None:
+            try:
+                zc.close()
+            except Exception:
+                pass
     return res
 
 
@@ -692,6 +719,87 @@ def medir_temperatura():
     return round(max(cands), 1)
 
 
+def enviar_alerta_telegram(texto):
+    """Manda un mensaje por Telegram (alertas de temperatura).
+    Devuelve True si llegó. Sin token o chat id configurados, no hace
+    nada (devuelve False) y deja constancia en el log. Nunca registra
+    el token: solo el tipo de error, porque el texto del error puede
+    incluir la URL con el token del bot."""
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        print("Alerta Telegram: sin configurar (falta TELEGRAM_BOT_TOKEN o "
+              "TELEGRAM_CHAT_ID en /etc/monitor-red.env).")
+        return False
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    datos = urllib.parse.urlencode(
+        {"chat_id": TELEGRAM_CHAT_ID, "text": texto}).encode("utf-8")
+    peticion = urllib.request.Request(url, data=datos, method="POST")
+    try:
+        with urllib.request.urlopen(peticion, timeout=15) as resp:
+            return resp.status == 200
+    except Exception as e:
+        print(f"Alerta Telegram: no se pudo enviar ({type(e).__name__})")
+        return False
+
+
+# Nivel actual de la alerta de temperatura: 0 normal, 1 aviso, 2 crítico.
+nivel_alerta_temp = 0
+
+
+def revisar_alerta_temperatura(temp):
+    """Revisa la temperatura contra los umbrales y manda alertas por Telegram.
+    Solo avisa cuando el nivel CAMBIA (para no spamear): al subir a aviso
+    (80 °C) o a crítico (85 °C), y un mensaje de recuperado al bajar de
+    75 °C. La bajada tiene histéresis: de crítico solo se baja a aviso
+    por debajo de 80 °C, y a normal por debajo de 75 °C.
+    Sin sensor (temp None), no hace nada."""
+    global nivel_alerta_temp
+    if temp is None:
+        return
+    nivel = nivel_alerta_temp
+    if nivel == 0:
+        if temp >= TEMP_CRITICO_C:
+            nivel = 2
+        elif temp >= TEMP_AVISO_C:
+            nivel = 1
+    elif nivel == 1:
+        if temp >= TEMP_CRITICO_C:
+            nivel = 2
+        elif temp < TEMP_RECUPERADO_C:
+            nivel = 0
+    else:  # nivel == 2 (crítico)
+        if temp < TEMP_RECUPERADO_C:
+            nivel = 0
+        elif temp < TEMP_AVISO_C:
+            nivel = 1
+    if nivel == nivel_alerta_temp:
+        return
+    nivel_alerta_temp = nivel
+    ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if nivel == 2:
+        state["alerta_temp"] = "critico"
+        state["ultima_alerta_temp"] = ahora
+        print(f"[{ahora}] ALERTA temperatura CRÍTICA: {temp} °C")
+        enviar_alerta_telegram(
+            f"🔴 Temperatura CRÍTICA del servidor: {temp} °C\n"
+            f"El procesador (A9-9410, máximo 90 °C) está a {temp} °C. "
+            f"Revisa la ventilación y reduce la carga.")
+    elif nivel == 1:
+        state["alerta_temp"] = "aviso"
+        state["ultima_alerta_temp"] = ahora
+        print(f"[{ahora}] ALERTA temperatura alta: {temp} °C")
+        enviar_alerta_telegram(
+            f"⚠️ Temperatura alta del servidor: {temp} °C\n"
+            f"El procesador va caliente (aviso a 80 °C, crítico a 85 °C, "
+            f"máximo 90 °C). Vigila la ventilación.")
+    else:
+        state["alerta_temp"] = "normal"
+        state["ultima_alerta_temp"] = ahora
+        print(f"[{ahora}] Temperatura recuperada: {temp} °C")
+        enviar_alerta_telegram(
+            f"✅ Temperatura del servidor recuperada: {temp} °C\n"
+            f"Ya bajó de 75 °C.")
+
+
 def medir_sistema():
     """Actualiza el estado con CPU, temperatura y RAM del servidor."""
     cpu = medir_cpu_pct()
@@ -702,6 +810,7 @@ def medir_sistema():
     if ram is not None:
         state["ram_usada_gb"], state["ram_total_gb"], state["ram_pct"] = ram
     state["cpu_temp_c"] = temp  # None = sin sensor
+    revisar_alerta_temperatura(temp)
     state["ultimo_sistema"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print(f"[{datetime.now().strftime('%H:%M:%S')}] Sistema: CPU {cpu}% | "
           f"Temp {temp}°C | RAM {state['ram_usada_gb']}/{state['ram_total_gb']} GB")

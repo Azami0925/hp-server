@@ -35,6 +35,38 @@ Sin el archivo `/etc/monitor-red.env` el servicio no arranca (así no queda
 el panel abierto por accidente). Sin token configurado en el código, el panel
 no pediría nada: por eso el archivo es obligatorio.
 
+### Alerta de temperatura por Telegram
+
+El monitor revisa la temperatura del CPU cada 10 segundos (la misma que
+muestra el panel). El procesador es un AMD A9-9410, con máximo oficial de
+90 °C según AMD. Los umbrales son:
+
+- **80 °C — aviso:** llega un mensaje de Telegram "Temperatura alta".
+- **85 °C — crítico:** llega un mensaje de Telegram "Temperatura CRÍTICA".
+- **Por debajo de 75 °C — recuperado:** llega un mensaje "Temperatura recuperada".
+
+Solo avisa cuando el nivel cambia, así no spamea: si se queda en 85 °C,
+llega un solo aviso crítico (no uno cada 10 segundos). Entre 75 y 80 °C
+mantiene el nivel actual. En el panel, la tarjeta de Temperatura muestra
+el estado de la alerta y la hora del último aviso.
+
+Para activarla, agrega el token del bot de Telegram y tu chat id al mismo
+`/etc/monitor-red.env` (es el mismo bot que el de las cámaras; si aún no
+lo tienes, créalo con @BotFather y consigue tu chat id con @userinfobot):
+
+```bash
+sudo nano /etc/monitor-red.env
+# agrega estas dos líneas (el archivo ya tiene MONITOR_TOKEN):
+# TELEGRAM_BOT_TOKEN=123456789:AAExxxxxxxxx...
+# TELEGRAM_CHAT_ID=123456789
+sudo chmod 600 /etc/monitor-red.env
+sudo systemctl restart monitor
+```
+
+Sin esas dos líneas, la alerta no se envía: el monitor solo deja el aviso
+en su log (`journalctl -u monitor -f`). El token nunca se escribe en el
+log (solo el tipo de error si falla el envío).
+
 ### Firewall (opcional, recomendado)
 
 El panel escucha en toda la red (0.0.0.0) porque se usa desde la LAN y desde

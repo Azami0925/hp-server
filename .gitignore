@@ -9,3 +9,5 @@ __pycache__/
 camaras/config.json
 camaras/fotos/
 camaras/modelo/
+# Bot de Telegram (descargas con yt-dlp): el config real (token + ID numérico).
+bot-telegram/config.json

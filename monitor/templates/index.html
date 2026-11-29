@@ -39,7 +39,7 @@ small{color:#94a3b8}
 <h2>🖥️ Servidor</h2>
 <div class="grid">
   <div class="card">CPU<b class="{{ 'ok' if s.cpu_pct is not none and s.cpu_pct < 70 else ('warn' if s.cpu_pct is not none and s.cpu_pct < 90 else 'bad') }}">{{ (s.cpu_pct|string + ' %') if s.cpu_pct is not none else '-' }}</b><small>Última medición: {{ s.ultimo_sistema or '-' }}</small></div>
-  <div class="card">Temperatura<b class="{{ 'ok' if s.cpu_temp_c is not none and s.cpu_temp_c < 70 else ('warn' if s.cpu_temp_c is not none and s.cpu_temp_c < 85 else 'bad') }}">{{ (s.cpu_temp_c|string + ' °C') if s.cpu_temp_c is not none else 'sin sensor' }}</b></div>
+  <div class="card">Temperatura<b class="{{ 'ok' if s.cpu_temp_c is not none and s.cpu_temp_c < 70 else ('warn' if s.cpu_temp_c is not none and s.cpu_temp_c < 85 else 'bad') }}">{{ (s.cpu_temp_c|string + ' °C') if s.cpu_temp_c is not none else 'sin sensor' }}</b><small>{% if s.alerta_temp == 'critico' %}🔴 Crítico — aviso enviado {{ s.ultima_alerta_temp or '' }}{% elif s.alerta_temp == 'aviso' %}⚠️ Aviso — aviso enviado {{ s.ultima_alerta_temp or '' }}{% else %}Aviso a 80 °C · Crítico a 85 °C · Máx. 90 °C{% endif %}</small></div>
   <div class="card">RAM<b>{{ (s.ram_usada_gb|string + ' / ' + s.ram_total_gb|string + ' GB') if s.ram_usada_gb is not none else '-' }}</b><small>{{ (s.ram_pct|string + ' % en uso') if s.ram_pct is not none else '' }}</small></div>
 </div>
 
