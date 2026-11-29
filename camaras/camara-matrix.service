@@ -1,0 +1,32 @@
+[Unit]
+Description=Camara Matrix: deteccion de personas y animales en Tapo
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=roger1317
+WorkingDirectory=/home/roger1317/camaras
+# El token de acceso y el room id de Matrix van en /etc/camara-matrix.env
+# (permisos 600, solo root lo lee). El guion inicial hace que el archivo
+# sea opcional: si no existe, el programa usa config.json.
+# Crear el archivo así:
+#   sudo nano /etc/camara-matrix.env
+#   MATRIX_ACCESS_TOKEN=sytXxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+#   MATRIX_ROOM_ID=!xxxxxxxxxxxxxxxxxxxxxx:hp-server
+#   # Opcional, si el homeserver no es el de config.json:
+#   # MATRIX_HOMESERVER=http://100.100.101.1:8008
+#   sudo chmod 600 /etc/camara-matrix.env
+EnvironmentFile=-/etc/camara-matrix.env
+ExecStart=/usr/bin/python3 /home/roger1317/camaras/camara-matrix.py
+Restart=always
+RestartSec=10
+# Prioridad baja de CPU y tope de memoria: el programa comparte el servidor
+# con Immich y el monitor. NoNewPrivileges es seguro aquí (el programa solo
+# corre ffmpeg y Python, sin ping ni binarios setuid); si el servicio no
+# arrancara, es lo primero que conviene revisar.
+Nice=10
+NoNewPrivileges=true
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,8 +1,8 @@
-# Cámara Telegram v1 — hp-server
+# Cámara Matrix v1 — hp-server
 
 Vigila las 3 cámaras Tapo de casa (1x C310 por cable + 2x C217 por Wi-Fi) y,
 cuando la IA detecta **una persona o un animal (sobre todo gatos)**, manda
-la foto por Telegram. **No graba vídeo.**
+la foto por Matrix. **No graba vídeo.**
 
 - Cada 5 minutos toma una foto de cada cámara por RTSP (stream2, la
   imagen secundaria, más ligera: el detector trabaja a 300x300, así que
@@ -13,8 +13,8 @@ la foto por Telegram. **No graba vídeo.**
   persona, gato, perro, pájaro, caballo, oveja y vaca. Los árboles **no**
   son una clase del modelo, así que casi nunca provocan un aviso (ojo: las
   hojas y sombras con viento se pueden confundir a veces con pájaro).
-- Guarda la foto en la carpeta `fotos/` con un máximo de **30 fotos**:
-  al llegar a la 31, borra la más vieja. Nada se acumula en el disco.
+- Guarda la foto en la carpeta `fotos/` con un máximo de **50 fotos**:
+  al llegar a la 51, borra la más vieja. Nada se acumula en el disco.
 
 > Nota: con una revisión cada 5 minutos, una persona que entra y sale
 > entre dos fotos no aparece en ninguna. Es un compromiso para no cargar
@@ -28,9 +28,9 @@ Corre como servicio systemd en el servidor y arranca solo al prenderlo.
 
 | Archivo | Qué es |
 |---|---|
-| `camara-telegram.py` | El servicio (un solo archivo, comentarios en español) |
+| `camara-matrix.py` | El servicio (un solo archivo, comentarios en español) |
 | `config.json.example` | Plantilla de configuración (con lugares, sin claves reales) |
-| `camara-telegram.service` | Unidad systemd |
+| `camara-matrix.service` | Unidad systemd |
 | `README.md` | Esta guía |
 
 ## 1. Instalar dependencias en el servidor
@@ -41,7 +41,7 @@ sudo apt install -y python3-opencv ffmpeg python3-requests git
 ```
 
 `python3-opencv` trae OpenCV y NumPy; `ffmpeg` toma las fotos por RTSP;
-`python3-requests` habla con Telegram.
+`python3-requests` habla con Matrix.
 
 ## 2. Descargar el modelo de IA (MobileNet-SSD)
 
@@ -86,19 +86,21 @@ gdown --id <ID_DEL_ENLACE_DEPLOY> -O ~/camaras/modelo/MobileNetSSD_deploy.caffem
 ls -la ~/camaras/modelo/
 ```
 
-## 3. Crear el bot de Telegram y conseguir el chat id
+## 3. Conseguir el room id y el token de Matrix
 
-1. En Telegram busca **@BotFather**, pulsa `/newbot`, ponle un nombre
-   (por ejemplo `RogerCamarasBot`) y un usuario que termine en `bot`.
-   BotFather te da el **token**: algo como `123456789:AAExxxxxxxxx...`.
-   Guárdalo, es la contraseña del bot: no la compartas con nadie.
-2. Abre tu bot en Telegram y mándale un mensaje cualquiera (por ejemplo
-   `hola`).
-3. Consigue tu **chat id** de una de estas dos formas:
-   - Habla con **@userinfobot**: te responde con tu id.
-   - O abre en el navegador (cambia `<TOKEN>` por el tuyo):
-     `https://api.telegram.org/bot<TOKEN>/getUpdates` y busca
-     `"chat":{"id": 123456789}`. Ese número es tu chat id.
+La app manda las alertas a una sala de Matrix (la sala dedicada de
+cámaras) con la cuenta de Muse (`@muse:hp-server`). Necesita dos datos:
+
+1. **Room id** de la sala: algo como `!xxxxxxxxxxxxxxxxxxxxxx:hp-server`.
+   Se ve en la información de la sala en el cliente (FluffyChat/Element).
+2. **Token de acceso** de la cuenta de Muse: está en
+   `~/workspace/matrix/session.json` (campo `access_token`) en la VM de
+   Muse. Es la contraseña de la cuenta: no lo compartas con nadie.
+
+Ambos van en `config.json` (sección `matrix`) o en el archivo de entorno
+`/etc/camara-matrix.env` (ver paso 5). El homeserver ya viene en
+`config.json`: `http://100.100.101.1:8008` (Synapse en el servidor, solo
+por Tailscale).
 
 ## 4. Activar RTSP en las cámaras Tapo
 
@@ -116,7 +118,13 @@ En la app Tapo, por cada cámara:
    `stream2` abre en las tres cámaras; si alguna no lo abre, ponle
    `stream1` solo a esa en `config.json`).
 
-Las cámaras ya tienen IP fija: **.68 la C310, .67 y .76 las C217**.
+Las cámaras ya tienen IP fija y cuenta RTSP propia:
+
+| Cámara | IP | Usuario RTSP |
+|---|---|---|
+| Puerta (C310) | 192.168.1.68 | Ragexpuerta |
+| Gallinero (C217) | 192.168.1.67 | Gallinerocam |
+| Patio (C217) | 192.168.1.76 | Terrenocam |
 
 ## 5. Configurar
 
@@ -129,66 +137,65 @@ nano config.json
 
 Rellena:
 
-- `telegram.token`: el token de BotFather.
-- `telegram.chat_id`: tu chat id (número, sin comillas si es número;
-  en el ejemplo va como texto, también vale).
-- En cada cámara: `usuario` y `contrasena` de la cuenta RTSP.
-- `nombre`: ponle el lugar real a cada C217 (por ejemplo
-  "C217 - Entrada" y "C217 - Cochera") para reconocerlas en los avisos.
+- `matrix.homeserver`: `http://100.100.101.1:8008` (ya viene así).
+- `matrix.room_id`: el room id de la sala de cámaras.
+- `matrix.access_token`: el token de acceso de la cuenta de Muse.
+- En cada cámara: `usuario` (ya viene) y `contrasena` de la cuenta RTSP.
 - `intervalo_segundos` (300), `cooldown_segundos` (60),
-  `confianza_minima` (0.5), `max_fotos` (30): déjalos como están
+  `confianza_minima` (0.5), `max_fotos` (50): déjalos como están
   salvo que quieras afinar.
 
 > 🔒 **Nunca subas `config.json` a GitHub ni lo pases por chat:**
-> ahí van el token del bot y las contraseñas de las cámaras. Si subes
+> ahí van el token de Matrix y las contraseñas de las cámaras. Si subes
 > este proyecto a GitHub, añade `config.json` al `.gitignore`. El
 > `chmod 600` deja el archivo solo legible por tu usuario.
-> También puedes poner el token con variables de entorno en el
-> servicio (ver `camara-telegram.service`): crea
-> `/etc/camara-telegram.env` con `TELEGRAM_BOT_TOKEN` y
-> `TELEGRAM_CHAT_ID` y dale `sudo chmod 600`.
+> También puedes poner el token y el room id con variables de entorno
+> en el servicio (ver `camara-matrix.service`): crea
+> `/etc/camara-matrix.env` con `MATRIX_ACCESS_TOKEN` y
+> `MATRIX_ROOM_ID` (y `MATRIX_HOMESERVER` si hiciera falta) y dale
+> `sudo chmod 600`.
 
 ## 6. Instalar el servicio
 
 ```bash
 cd ~/camaras
-sudo cp camara-telegram.service /etc/systemd/system/camara-telegram.service
+sudo cp camara-matrix.service /etc/systemd/system/camara-matrix.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now camara-telegram
-systemctl status camara-telegram
+sudo systemctl enable --now camara-matrix
+systemctl status camara-matrix
 ```
 
 Ver qué está haciendo (en vivo):
 
 ```bash
-journalctl -u camara-telegram -f
+journalctl -u camara-matrix -f
 ```
 
 Parar / arrancar / reiniciar:
 
 ```bash
-sudo systemctl stop camara-telegram
-sudo systemctl start camara-telegram
-sudo systemctl restart camara-telegram
+sudo systemctl stop camara-matrix
+sudo systemctl start camara-matrix
+sudo systemctl restart camara-matrix
 ```
 
 ## 7. Probar antes de dejarlo corriendo
 
 ```bash
 cd ~/camaras
-# 1) ¿El bot responde? (te llega un mensaje de prueba)
-python3 camara-telegram.py --probar-telegram
+# 1) ¿Matrix responde? (te llega un mensaje de prueba a la sala)
+python3 camara-matrix.py --probar-matrix
 # 2) ¿El detector ve personas/animales en una foto?
-python3 camara-telegram.py --probar-foto /ruta/a/una/foto.jpg
+python3 camara-matrix.py --probar-foto /ruta/a/una/foto.jpg
 # 3) Una sola revisión de las 3 cámaras y se apaga (para probar RTSP)
-python3 camara-telegram.py --una-vez
+python3 camara-matrix.py --una-vez
 ```
 
 ## Dónde quedan las fotos
 
 En `~/camaras/fotos/`, con nombre `fecha_hora_camara_etiquetas.jpg`
-(por ejemplo `2026-11-25_08-30-00-123_c310_persona-gato.jpg`). Como mucho
-hay 30: al guardar la 31 se borra la más vieja automáticamente.
+(por ejemplo `2026-11-25_08-30-00-123_puerta_persona-gato.jpg`). Como mucho
+hay 50: al guardar la 51 se borra la más vieja automáticamente.
 
 ## Si algo falla
 
@@ -196,7 +203,8 @@ hay 30: al guardar la 31 se borra la más vieja automáticamente.
 |---|---|
 | `no encontré los archivos del modelo` | Falta algo en `~/camaras/modelo/`. Repite el paso 2. |
 | `falta ffmpeg` / `falta OpenCV` | Repite el paso 1. |
-| `falta el token de Telegram o el chat id` | Revisa `config.json` (paso 5) o las variables de entorno. |
+| `falta el room id o el token de acceso de Matrix` | Revisa `config.json` (paso 5) o las variables de entorno. |
+| `Matrix: no se pudo subir la foto` / `Matrix: error 401` | El token es inválido o caducó: saca uno nuevo de `~/workspace/matrix/session.json` y actualízalo en el servidor. |
 | `no pude tomar foto` una y otra vez | La cámara no responde por RTSP: revisa que la IP fija siga siendo la misma, que el usuario/contraseña RTSP sean los de la cuenta de cámara y que la cámara esté encendida. Prueba `stream2` si `stream1` no abre. |
 | Llegan fotos de árboles | No debería pasar casi nunca (los árboles no son clase del modelo), pero las hojas y sombras con viento se pueden confundir a veces con pájaro. Si pasa, sube `confianza_minima` a 0.6 en `config.json`, o quita la clase pájaro si te llegan muchos falsos. |
 | El servidor se siente lento | Sube `intervalo_segundos` a 600 y `cooldown_segundos` a 120 en `config.json`. La detección solo corre cuando hay movimiento, así que el gasto normal es bajo. |
