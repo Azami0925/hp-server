@@ -1,0 +1,34 @@
+[Unit]
+Description=Bot de Telegram: descargar videos con yt-dlp
+After=network-online.target
+Wants=network-online.target
+# No arrancar en bucle si la configuración está incompleta (sin token o sin ID):
+# tras 5 fallos rápidos, systemd lo deja parado hasta que alguien lo revise.
+StartLimitBurst=5
+StartLimitIntervalSec=600
+
+[Service]
+User=roger1317
+WorkingDirectory=/home/roger1317/bot-telegram
+# El token del bot y el ID numérico de Roger van en config.json junto al
+# script (permisos 600). También se pueden pasar por entorno en un archivo
+# opcional /etc/bot-telegram.env (el guion inicial lo hace opcional):
+#   sudo nano /etc/bot-telegram.env
+#   TELEGRAM_BOT_TOKEN=<redacted>
+#   TELEGRAM_USER_ID=123456789
+#   sudo chmod 600 /etc/bot-telegram.env
+EnvironmentFile=-/etc/bot-telegram.env
+# El venv en el PATH para que yt-dlp (y lo que llame) se encuentre siempre.
+Environment=PATH=/home/roger1317/bot-telegram/venv/bin:/home/roger1317/.deno/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/home/roger1317/bot-telegram/venv/bin/python /home/roger1317/bot-telegram/bot-telegram.py
+Restart=on-failure
+RestartSec=30
+# Prioridad baja de CPU y tope de memoria: el programa comparte el servidor
+# con Immich, el monitor y Jellyfin. NoNewPrivileges es seguro aquí (el
+# programa solo corre Python, yt-dlp y ffmpeg, sin ping ni binarios setuid).
+Nice=10
+NoNewPrivileges=true
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

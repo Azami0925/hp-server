@@ -1,0 +1,1 @@
+{"_nota":"Copia este archivo a config.json y pon tus datos. NO subas config.json a GitHub: ahí van el token y tu ID. El token lo pone Roger directo en el servidor, nunca por chat ni correo.","base_dir":"/home/roger1317/descargas-bot","min_espacio_libre_gb":1,"telegram":{"token":"TU_TOKEN_DE_BOTFATHER","user_id":"TU_ID_NUMERICO_DE_TELEGRAM"}}
