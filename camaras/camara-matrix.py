@@ -11,7 +11,7 @@ Cómo funciona, paso a paso:
   2) Compara la foto con la anterior: si casi nada cambió, no hace nada.
      Esto filtra el movimiento de hojas y ramas sin gastar CPU.
   3) Si hubo movimiento, pasa la foto por MobileNet-SSD (OpenCV DNN).
-     Solo avisa por estas clases: persona, gato, perro, pájaro, caballo,
+     Solo avisa por estas clases: persona, gato, perro, caballo,
      oveja y vaca. Los árboles NO son una clase del modelo, así que nunca
      provocan un aviso: ese es el truco.
   4) Guarda la foto en la carpeta de buffer (máximo 50 fotos: al llegar
@@ -64,11 +64,11 @@ MAX_FOTOS = 50                # fotos máximas en el buffer (al llegar a 51 se b
 #   14 moto, 15 persona, 16 maceta, 17 oveja, 18 sofá, 19 tren, 20 TV.
 # Solo avisamos por estas; "maceta" (16) queda fuera a propósito, y los
 # árboles no existen como clase: por eso nunca alertan.
+# pájaro (clase 3) quitado 30 nov 2026: las gallinas disparaban aviso cada 5 min
 CLASES_OBJETIVO = {
     15: "persona",
     8: "gato",
     12: "perro",
-    3: "pájaro",
     13: "caballo",
     17: "oveja",
     10: "vaca",
@@ -258,7 +258,7 @@ def filtrar_detecciones(detecciones, confianza_minima=CONFIANZA_MINIMA):
 
     Entrada: lista de dicts {clase_idx, confianza}.
     Salida: lista de dicts {clase_idx, etiqueta, confianza} solo con las
-    clases objetivo (persona, gato, perro, pájaro, caballo, oveja, vaca)
+    clases objetivo (persona, gato, perro, caballo, oveja, vaca)
     y confianza >= confianza_minima, ordenadas de mayor a menor confianza.
     Todo lo demás (coches, sillas, macetas, TVs...) se tira, y los
     árboles ni siquiera existen como clase: nunca alertan.
