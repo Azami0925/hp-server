@@ -8,6 +8,8 @@ descargas-bot/<sitio>/ y le confirma título, peso y dónde quedó.
 Si el video pesa 50 MB o menos, además se lo devuelve en el mismo chat.
 Si es una playlist de YouTube, la baja completa (máx 50 videos) a
 descargas-bot/youtube/<título de la playlist>/ y avisa con un resumen.
+También acepta links magnet y archivos .torrent: los agrega a qBittorrent
+y la película queda en la biblioteca Torrent de Jellyfin.
 
   - Solo obedece al ID numérico de Telegram de Roger (lista blanca).
   - Polling: el bot sale a buscar mensajes, no escucha en ningún puerto.
@@ -53,6 +55,11 @@ LIMITE_DEVOLUCION_BYTES = 50 * 1024 * 1024
 MAX_VIDEOS_PLAYLIST = 50
 # yt-dlp: si el link es de un video, bajar solo ese video, no la lista entera.
 URL_RE = re.compile(r"https?://\S+")
+
+# qBittorrent: el bot agrega torrents (magnet o .torrent) por su API.
+# Desde el propio servidor no pide contraseña (bypass solo-servidor).
+QBIT_URL = "http://192.168.1.83:8080"
+MAGNET_RE = re.compile(r"magnet:\?xt=urn:btih:[a-zA-Z0-9]+[^\s\"'<>]*")
 
 # extractor_key de yt-dlp -> carpeta dentro de descargas-bot/
 CARPETAS_POR_SITIO = {
@@ -149,6 +156,62 @@ def extraer_urls(texto):
     return urls
 
 
+def extraer_magnets(texto):
+    """Saca los links magnet de un mensaje, sin puntuación final."""
+    return [m.rstrip(").,;!?") for m in MAGNET_RE.findall(texto or "")]
+
+
+def infohash_de_magnet(magnet):
+    """Hash (hex o base32, en minúsculas) de un link magnet, o None."""
+    m = re.search(r"xt=urn:btih:([a-zA-Z0-9]+)", magnet or "")
+    return m.group(1).lower() if m else None
+
+
+def qbit_agregar_magnet(magnet, qbit_url):
+    """Agrega un magnet a qBittorrent. Devuelve (ok, motivo)."""
+    try:
+        r = requests.post(f"{qbit_url}/api/v2/torrents/add",
+                          data={"urls": magnet}, timeout=15)
+        if r.status_code == 200:
+            return True, ""
+        return False, f"qBittorrent respondió HTTP {r.status_code}."
+    except Exception as e:
+        return False, f"no se pudo contactar a qBittorrent ({e})."
+
+
+def qbit_agregar_archivo(ruta_archivo, qbit_url):
+    """Sube un archivo .torrent a qBittorrent. Devuelve (ok, motivo)."""
+    try:
+        with open(ruta_archivo, "rb") as f:
+            r = requests.post(
+                f"{qbit_url}/api/v2/torrents/add",
+                files={"torrents": (os.path.basename(ruta_archivo), f,
+                                    "application/x-bittorrent")},
+                timeout=60)
+        if r.status_code == 200:
+            return True, ""
+        return False, f"qBittorrent respondió HTTP {r.status_code}."
+    except Exception as e:
+        return False, f"no se pudo contactar a qBittorrent ({e})."
+
+
+def qbit_nombre_torrent(infohash, qbit_url, intentos=6):
+    """Nombre del torrent por su hash, esperando a que aparezca (hasta ~12 s).
+    Devuelve el nombre o None si no aparece."""
+    for _ in range(intentos):
+        try:
+            r = requests.get(f"{qbit_url}/api/v2/torrents/info",
+                             params={"hashes": infohash}, timeout=10)
+            if r.status_code == 200:
+                lista = r.json()
+                if lista:
+                    return lista[0].get("name") or None
+        except Exception:
+            pass
+        time.sleep(2)
+    return None
+
+
 def cargar_config(ruta=CONFIG_PATH):
     """Lee config.json y aplica los valores por defecto. El entorno manda."""
     cfg = {}
@@ -165,6 +228,8 @@ def cargar_config(ruta=CONFIG_PATH):
     cfg["telegram"].setdefault("user_id", "")
     cfg.setdefault("base_dir", "/home/roger1317/descargas-bot")
     cfg.setdefault("min_espacio_libre_gb", 1)
+    cfg.setdefault("qbit_url", QBIT_URL)
+    cfg["qbit_url"] = os.environ.get("QBIT_URL") or cfg["qbit_url"]
     cfg["telegram"]["token"] = (
         os.environ.get("TELEGRAM_BOT_TOKEN") or cfg["telegram"]["token"]
     )
@@ -396,6 +461,9 @@ TEXTO_AYUDA = (
     "y te aviso cuando termine.\n\n"
     "Un video de 50 MB o menos te lo devuelvo aquí mismo; si pesa más, "
     "queda guardado y lo ves en Jellyfin o en casa.\n\n"
+    "También agrego torrents: mándame un link magnet o un archivo "
+    ".torrent y lo pongo a bajar en qBittorrent; cuando termine lo ves "
+    "en Jellyfin (biblioteca Torrent).\n\n"
     "/estado — ver si estoy vivo, cuánto espacio libre queda y cuántas "
     "descargas llevo."
 )
@@ -407,6 +475,7 @@ class BotDescargas:
         self.user_id = int(str(cfg["telegram"]["user_id"]).strip())
         self.base_dir = cfg["base_dir"]
         self.min_libre_gb = float(cfg.get("min_espacio_libre_gb", 1))
+        self.qbit_url = str(cfg.get("qbit_url") or QBIT_URL).strip().rstrip("/")
         self.cola = queue.Queue()
         self.trabajando = None  # url que se está bajando ahora, o None
         self._lock = threading.Lock()
@@ -485,6 +554,65 @@ class BotDescargas:
                 resumen += f"\n(y {n_fallo - 5} más)"
         self._responder(chat_id, resumen)
 
+    def _agregar_magnet(self, chat_id, magnet):
+        """Un link magnet: agregarlo a qBittorrent y confirmar con el nombre."""
+        infohash = infohash_de_magnet(magnet)
+        if not infohash:
+            self._responder(chat_id, "Ese magnet no se entiende (le falta el hash).")
+            return
+        ok, motivo = qbit_agregar_magnet(magnet, self.qbit_url)
+        if not ok:
+            self._responder(chat_id, f"No pude agregar el torrent: {motivo}")
+            return
+        nombre = qbit_nombre_torrent(infohash, self.qbit_url)
+        if nombre:
+            self._responder(
+                chat_id,
+                f"Torrent agregado: {nombre}\n"
+                "Se está descargando en qBittorrent. Cuando termine lo ves "
+                "en Jellyfin (biblioteca Torrent).")
+        else:
+            self._responder(
+                chat_id,
+                "Torrent agregado a qBittorrent.\n"
+                "Cuando termine lo ves en Jellyfin (biblioteca Torrent).")
+
+    def _agregar_archivo_torrent(self, chat_id, file_id, nombre_archivo):
+        """Un archivo .torrent: bajarlo de Telegram y subirlo a qBittorrent."""
+        try:
+            res = api_telegram(self.token, "getFile", data={"file_id": file_id})
+            if not res.get("ok"):
+                self._responder(chat_id, "No pude bajar ese archivo .torrent de Telegram.")
+                return
+            ruta_remota = res["result"]["file_path"]
+            url = f"https://api.telegram.org/file/bot{self.token}/{ruta_remota}"
+            r = requests.get(url, timeout=60)
+            if r.status_code != 200:
+                self._responder(chat_id, "No pude bajar ese archivo .torrent de Telegram.")
+                return
+            ruta_tmp = os.path.join("/tmp", f"bot-torrent-{int(time.time())}.torrent")
+            with open(ruta_tmp, "wb") as f:
+                f.write(r.content)
+        except Exception as e:
+            log(f"Error bajando .torrent de Telegram: {e}")
+            self._responder(chat_id, "No pude bajar ese archivo .torrent de Telegram.")
+            return
+        try:
+            ok, motivo = qbit_agregar_archivo(ruta_tmp, self.qbit_url)
+        finally:
+            try:
+                os.remove(ruta_tmp)
+            except Exception:
+                pass
+        if not ok:
+            self._responder(chat_id, f"No pude agregar el torrent: {motivo}")
+            return
+        self._responder(
+            chat_id,
+            f"Torrent agregado: {nombre_archivo}\n"
+            "Se está descargando en qBittorrent. Cuando termine lo ves "
+            "en Jellyfin (biblioteca Torrent).")
+
     def _trabajar_cola(self):
         """Hilo trabajador: una descarga a la vez, en orden de llegada."""
         while not self._parar.is_set():
@@ -542,14 +670,24 @@ class BotDescargas:
                 pass
             return
         chat_id = mensaje.get("chat", {}).get("id")
-        texto = (mensaje.get("text") or "").strip()
-        if not chat_id or not texto:
+        texto = (mensaje.get("text") or mensaje.get("caption") or "").strip()
+        documento = mensaje.get("document") or {}
+        if not chat_id or (not texto and not documento):
             return
         if texto.startswith("/start") or texto.startswith("/help"):
             self._responder(chat_id, TEXTO_AYUDA)
             return
         if texto.startswith("/estado"):
             self._responder(chat_id, self.estado_texto())
+            return
+        magnets = extraer_magnets(texto)
+        if magnets:
+            for magnet in magnets:
+                self._agregar_magnet(chat_id, magnet)
+            return
+        nombre_doc = documento.get("file_name") or ""
+        if nombre_doc.lower().endswith(".torrent") and documento.get("file_id"):
+            self._agregar_archivo_torrent(chat_id, documento["file_id"], nombre_doc)
             return
         urls = extraer_urls(texto)
         if not urls:
